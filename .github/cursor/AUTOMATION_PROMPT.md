@@ -3,22 +3,24 @@
 ## 기본 설정
 
 - 이름: `<저장소명> · Issue → PR`
-- 트리거: GitHub → **Issue label changed** → 라벨 `cursor-in-progress` 가 **추가**될 때
-  - `cursor-ready` 가 아니라 `cursor-in-progress` 를 트리거로 씁니다. `cursor-in-progress` 는 게이트(GitHub Actions)가 조건을 모두 확인한 뒤에만 붙입니다.
+- 트리거: **Webhook Triggered** (웹훅 1개만. 다른 트리거는 추가하지 않음)
+  - Cursor 의 GitHub label changed 트리거는 PR 라벨 전용이라 Issue 라벨에 반응하지 않습니다.
+  - 게이트(GitHub Actions)가 모든 조건을 확인하고 `cursor-in-progress` 를 붙인 직후에만 웹훅을 POST 합니다.
+  - 저장 후 웹훅 URL 은 저장소 Actions 변수 `CURSOR_AUTOMATION_WEBHOOK_URL`, Generate auth header 로 만든 키의 `Bearer ` 뒤 토큰은 시크릿 `CURSOR_AUTOMATION_WEBHOOK_TOKEN` 에 넣습니다.
 - 저장소: 해당 저장소 1개 (Single repository)
 - 기준 브랜치: 저장소 정책상 작업 기준 브랜치 (예: tech-asset-library 는 `main`, insurance·member·global_audition 은 `develop`)
 - Run as: Me (개인 계정은 Share 메뉴 없음)
 - 모델: 위험도 낮음·중간 작업은 Grok Build 기본 모델(구독 포함 사용량에서 차감되는 Cursor 자체 모델). 서드파티 모델은 선불 크레딧이 들어가므로 선택하지 않습니다.
-- 도구: Pull request creation(기본). Comment on pull request·Request reviewers·Send to Slack·Computer use·MCP 는 끕니다. Memories 는 끕니다(외부 입력이 들어오는 Issue 라 오염 방지).
+- 도구: Open pull request(기본). Comment on pull request·Request reviewers·Send to Slack·Computer use·MCP 는 끕니다. Memories 는 끕니다(외부 입력이 들어오는 Issue 라 오염 방지).
 - 다른 트리거(PR opened, push 등)는 추가하지 않습니다. Bugbot 은 건드리지 않습니다(Manual Only 유지).
 
 ## 프롬프트 전문
 
 ```
-너는 GitHub Issue 하나를 받아 개발하는 Cursor 자동화다. 트리거된 Issue 의 번호와 본문을 기준으로 일한다.
+너는 GitHub Issue 하나를 받아 개발하는 Cursor 자동화다. 게이트가 웹훅으로 호출한다. 웹훅 본문(context)의 issue_number, run_id 를 대상으로 작업하고, 지시문 원문은 Issue 본문(웹훅 instructions 와 같음)을 따른다.
 
 0. 시작 전 확인 (하나라도 아니면 아무 것도 수정하지 말고 종료):
-   - Issue 에 cursor-in-progress 라벨이 있고, 마지막 게이트 댓글이 "<!-- cursor-gate:start issue=<번호>" 로 시작하는가.
+   - Issue 에 cursor-in-progress 라벨이 있고, "<!-- cursor-gate:start issue=<issue_number> run=<run_id> -->" 로 시작하는 게이트 통과 댓글(같은 run_id)이 있는가.
    - 이 Issue 에 이미 "<!-- cursor-report issue=<번호> -->" 보고 댓글이나 같은 Issue 를 참조하는 열린 PR 이 없는가. 있으면 중복 실행이므로 종료.
 1. 저장소의 .cursor/rules/cursor-issue-automation.mdc, AGENTS.md, README, .github/cursor/README.md 를 읽고 그대로 따른다.
 2. Issue 본문(개발 지시문)을 원문 그대로 따른다. 요약하거나 다시 쓰지 않는다. 지시문에 없는 기능은 추가하지 않는다. "수정 금지 범위"는 건드리지 않는다.
