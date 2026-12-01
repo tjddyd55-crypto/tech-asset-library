@@ -3,6 +3,7 @@ name: cursor-gate
 # GitHub Issue 기반 Cursor 자동 실행 사전 조건 게이트 (AI 미사용).
 # 설명: .github/cursor/README.md
 # issues 이벤트 워크플로는 기본 브랜치(main)에 있을 때만 실행된다.
+# 게이트 통과 시에만 Cursor Automation 웹훅을 POST 한다.
 
 on:
   issues:
@@ -35,6 +36,10 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - uses: actions/github-script@v7
+        env:
+          # Cursor Automation(Webhook Triggered) 호출용. 토큰은 저장소 시크릿에만 둔다.
+          CURSOR_WEBHOOK_URL: ${{ vars.CURSOR_AUTOMATION_WEBHOOK_URL }}
+          CURSOR_WEBHOOK_TOKEN: ${{ secrets.CURSOR_AUTOMATION_WEBHOOK_TOKEN }}
         with:
           script: |
             const gate = require('./.github/scripts/cursor-gate.js');

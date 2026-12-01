@@ -1,8 +1,9 @@
 // Cursor 자동 실행 사전 조건 게이트 (AI 미사용, GitHub Actions 전용)
 //
 // - cursor-ready 라벨이 붙으면 조건을 검사한다.
-// - 통과하면 cursor-ready 를 떼고 cursor-in-progress 를 붙인다.
-//   Cursor Automation 은 "cursor-in-progress 라벨 추가" 를 트리거로 쓴다.
+// - 통과하면 cursor-ready 를 떼고 cursor-in-progress 를 붙인 뒤 Cursor Automation 웹훅을 호출한다.
+//   (Cursor 의 GitHub 라벨 트리거는 PR 라벨 전용이라 Issue 라벨에는 반응하지 않는다.)
+//   웹훅 호출이 실패하면 cursor-failed 로 바꾸고 사유를 남긴다.
 // - 통과하지 못하면 개발을 시작하지 않고 사유를 Issue 댓글로 남긴다.
 // - 진행 중 작업이 끝나면(활성 라벨 제거·Issue 종료) 대기 중인 다음 Issue 를 검사한다.
 //
@@ -128,7 +129,7 @@ async function unmetPrerequisites(github, ctx, numbers) {
 
 // 한 Issue 를 검사하고 결과대로 라벨/댓글을 바꾼다.
 // 반환값: 'started' | 'queued' | 'blocked' | 'approval' | 'ignored' | 'paused'
-async function evaluate({ github, ctx, cfg, issue, actor, actorType, runUrl, runId, quietQueue }) {
+async function evaluate({ github, ctx, cfg, issue, actor, actorType, runUrl, runId, quietQueue, webhook }) {
   const number = issue.number;
   const labels = labelNamesOf(issue);
   const full = `${ctx.owner}/${ctx.repo}`;
@@ -198,16 +199,82 @@ async function evaluate({ github, ctx, cfg, issue, actor, actorType, runUrl, run
     return 'queued';
   }
 
-  // 통과: 위험도 라벨 동기화 → 상태 전환 (cursor-in-progress 추가가 Cursor 트리거)
+  // 통과: 위험도 라벨 동기화 → 상태 전환 → Cursor Automation 웹훅 호출
+  // 웹훅은 여기(모든 조건 통과 직후)에서만 호출한다. 승인·중복·동시 제한을 우회하지 않는다.
   const add = [];
   if (risk && !labels.includes(`risk-${risk}`)) add.push(`risk-${risk}`);
   for (const l of ['cursor-draft', 'cursor-blocked', 'cursor-failed', 'approval-required', cfg.trigger_label]) {
     await removeLabel(github, ctx, number, l, labels);
   }
+  const executionId = `gate-${runId}-issue-${number}`;
   await comment(github, ctx, number,
-    `<!-- ${MARK}:start issue=${number} run=${runId} -->\n**[게이트 통과 · Cursor 실행 요청]** 필수 항목, 요청자, 중복, 선행 작업, 승인, 동시 실행 조건을 모두 확인했습니다. 실행 ID: \`gate-${runId}-issue-${number}\`. 위험도: ${risk || '미확인'}.${footer}`);
+    `<!-- ${MARK}:start issue=${number} run=${runId} -->\n**[게이트 통과 · Cursor 실행 요청]** 필수 항목, 요청자, 중복, 선행 작업, 승인, 동시 실행 조건을 모두 확인했습니다. 실행 ID: \`${executionId}\`. 위험도: ${risk || '미확인'}.${footer}`);
   await addLabels(github, ctx, number, [...add, cfg.start_label]);
+
+  const hook = await notifyCursor({ webhook, ctx, issue, runId, runUrl, executionId, risk });
+  if (!hook.ok) {
+    const now = labelNamesOf((await github.rest.issues.get({ ...ctx, issue_number: number })).data);
+    await removeLabel(github, ctx, number, cfg.start_label, now);
+    await addLabels(github, ctx, number, ['cursor-failed']);
+    await comment(github, ctx, number,
+      `<!-- ${MARK}:webhook-failed issue=${number} run=${runId} -->\n**[Cursor 호출 실패 · FAIL]** 게이트는 통과했지만 Cursor Automation 웹훅 호출에 실패해 개발이 시작되지 않았습니다. 사유: ${hook.reason}\n\n원인을 해결한 뒤 \`cursor-failed\` 를 떼고 \`${cfg.trigger_label}\` 를 다시 붙이세요.${footer}`);
+    return 'webhook_failed';
+  }
+  await comment(github, ctx, number,
+    `<!-- ${MARK}:webhook-ok issue=${number} run=${runId} -->\n**[Cursor 호출 완료]** 웹훅 응답 HTTP ${hook.status}.${hook.agentId ? ` Cursor 에이전트: [${hook.agentId}](https://cursor.com/agents/${hook.agentId})` : ' 에이전트 ID: 응답에 없음'}${footer}`);
   return 'started';
+}
+
+// Cursor Automation 웹훅 호출. 토큰은 로그·댓글에 쓰지 않는다.
+async function notifyCursor({ webhook, ctx, issue, runId, runUrl, executionId, risk }) {
+  if (!webhook || !webhook.url || !webhook.token) {
+    return { ok: false, reason: '웹훅 URL(변수 CURSOR_AUTOMATION_WEBHOOK_URL) 또는 토큰(시크릿 CURSOR_AUTOMATION_WEBHOOK_TOKEN)이 설정되지 않았습니다.' };
+  }
+  const repo = `${ctx.owner}/${ctx.repo}`;
+  const payload = {
+    context: [
+      `GitHub Issue 기반 작업 요청 (게이트 통과)`,
+      `repo: ${repo}`,
+      `issue_number: ${issue.number}`,
+      `issue_url: ${issue.html_url}`,
+      `run_id: ${runId}`,
+      `execution_id: ${executionId}`,
+      `risk: ${risk || '미확인'}`,
+      ``,
+      `아래는 Issue 본문(개발 지시문) 원문이다. 요약·재작성하지 말고 그대로 따른다.`,
+      `----- 지시문 원문 시작 -----`,
+      issue.body || '',
+      `----- 지시문 원문 끝 -----`,
+    ].join('\n'),
+    repo,
+    issue_number: issue.number,
+    issue_url: issue.html_url,
+    issue_title: issue.title,
+    run_id: String(runId),
+    execution_id: executionId,
+    gate_run_url: runUrl,
+    risk: risk || null,
+    instructions: issue.body || '',
+  };
+  try {
+    const res = await webhook.fetch(webhook.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${webhook.token}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': executionId,
+      },
+      body: JSON.stringify(payload),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) { /* 본문 없음 */ }
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, status: res.status, reason: `HTTP ${res.status}${data && data.error ? ` (${String(data.error).slice(0, 200)})` : ''}` };
+    }
+    return { ok: true, status: res.status, agentId: data && data.backgroundComposerId };
+  } catch (e) {
+    return { ok: false, reason: `요청 오류: ${String(e.message || e).slice(0, 200)}` };
+  }
 }
 
 async function labelActor(github, ctx, number, label) {
@@ -217,7 +284,7 @@ async function labelActor(github, ctx, number, label) {
 }
 
 // 대기 중인 cursor-ready Issue 중 priority-high 우선, 오래된 순으로 하나씩 검사
-async function dequeue({ github, ctx, cfg, runUrl, runId, core }) {
+async function dequeue({ github, ctx, cfg, runUrl, runId, core, webhook }) {
   if (!cfg.enabled) return core.info('paused: dequeue skipped');
   const waiting = (await github.paginate(github.rest.issues.listForRepo, {
     ...ctx, state: 'open', labels: cfg.trigger_label, per_page: 100,
@@ -229,14 +296,19 @@ async function dequeue({ github, ctx, cfg, runUrl, runId, core }) {
   });
   for (const issue of waiting) {
     const who = await labelActor(github, ctx, issue.number, cfg.trigger_label);
-    const r = await evaluate({ github, ctx, cfg, issue, actor: who.login, actorType: who.type, runUrl, runId, quietQueue: true });
+    const r = await evaluate({ github, ctx, cfg, issue, actor: who.login, actorType: who.type, runUrl, runId, quietQueue: true, webhook });
     core.info(`dequeue #${issue.number}: ${r}`);
     if (r === 'started' || r === 'queued') break;
   }
 }
 
-async function main({ github, context, core, root }) {
+async function main({ github, context, core, root, fetchImpl }) {
   const cfg = loadConfig(root);
+  const webhook = {
+    url: process.env.CURSOR_WEBHOOK_URL || '',
+    token: process.env.CURSOR_WEBHOOK_TOKEN || '',
+    fetch: fetchImpl || globalThis.fetch,
+  };
   const ctx = { owner: context.repo.owner, repo: context.repo.repo };
   const runId = String(context.runId);
   const runUrl = `${context.serverUrl || 'https://github.com'}/${ctx.owner}/${ctx.repo}/actions/runs/${runId}`;
@@ -244,24 +316,24 @@ async function main({ github, context, core, root }) {
   const action = p.action;
 
   if (context.eventName === 'workflow_dispatch') {
-    return dequeue({ github, ctx, cfg, runUrl, runId, core });
+    return dequeue({ github, ctx, cfg, runUrl, runId, core, webhook });
   }
   if (context.eventName !== 'issues') return core.info(`skip event ${context.eventName}`);
 
   if (action === 'labeled' && p.label && p.label.name === cfg.trigger_label) {
     const r = await evaluate({
       github, ctx, cfg, issue: p.issue, actor: p.sender && p.sender.login,
-      actorType: p.sender && p.sender.type, runUrl, runId, quietQueue: false,
+      actorType: p.sender && p.sender.type, runUrl, runId, quietQueue: false, webhook,
     });
     core.info(`evaluate #${p.issue.number}: ${r}`);
     core.setOutput('result', r);
     return r;
   }
   if ((action === 'unlabeled' && p.label && cfg.active_labels.includes(p.label.name)) || action === 'closed') {
-    return dequeue({ github, ctx, cfg, runUrl, runId, core });
+    return dequeue({ github, ctx, cfg, runUrl, runId, core, webhook });
   }
   core.info(`skip issues.${action}`);
 }
 
 module.exports = main;
-module.exports._internal = { parseSections, isEmpty, riskOf, prerequisiteNumbers, evaluate, dequeue };
+module.exports._internal = { parseSections, isEmpty, riskOf, prerequisiteNumbers, evaluate, dequeue, notifyCursor };
