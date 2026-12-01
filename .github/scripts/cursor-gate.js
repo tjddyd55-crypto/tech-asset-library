@@ -309,14 +309,14 @@ async function dequeue({ github, ctx, cfg, runUrl, runId, core, webhook }) {
 // 이 워크플로가 Issue 댓글로 옮기고 라벨을 바꾼다. PR 코드는 체크아웃하지 않는다.
 const STATUS_LABEL = { PASS: 'cursor-review', FAIL: 'cursor-failed', BLOCKED: 'cursor-blocked' };
 
+// 게이트가 시작한 작업의 PR 만 처리한다: 완료 보고 표식이 있거나 브랜치가 cursor/issue-<번호> 인 경우.
+// (사용자가 직접 돌린 Cursor 작업의 기존 cursor/* PR 은 건드리지 않는다.)
 function issueFromPr(pr) {
   const body = pr.body || '';
-  let m = body.match(/<!--\s*cursor-report\s+issue=(\d+)\s*-->/);
+  const m = body.match(/<!--\s*cursor-report\s+issue=(\d+)\s*-->/);
   if (m) return Number(m[1]);
-  m = body.match(/\b(?:Refs|Closes|Fixes|Resolves)\s+#(\d+)/i);
-  if (m) return Number(m[1]);
-  m = (pr.head && pr.head.ref || '').match(/^cursor\/issue-(\d+)(?:-|$)/);
-  return m ? Number(m[1]) : null;
+  const b = (pr.head && pr.head.ref || '').match(/^cursor\/issue-(\d+)(?:-|$)/);
+  return b ? Number(b[1]) : null;
 }
 
 function reportFromPr(body) {

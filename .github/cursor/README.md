@@ -59,7 +59,7 @@ flowchart LR
 Cursor GitHub 앱 토큰은 Issue 쓰기 권한이 없어(HTTP 403) Issue 댓글·라벨을 못 바꿉니다. 그래서 Cursor 는 완료 보고를 PR 본문에 넣고,
 `cursor-gate.yml` 이 `pull_request_target`(base 브랜치 코드만 실행, PR 코드 체크아웃 안 함)으로 다음을 합니다.
 
-- 작성자가 `pr_authors`(기본 `cursor[bot]`)이고 브랜치가 `cursor/` 로 시작하는 PR 만 처리
+- 작성자가 `pr_authors`(기본 `cursor[bot]`)이고 브랜치가 `cursor/` 로 시작하며, 본문에 `<!-- cursor-report issue=N -->` 가 있거나 브랜치가 `cursor/issue-N` 인 PR 만 처리(사용자가 직접 돌린 기존 Cursor PR 은 무시)
 - `<!-- cursor-report issue=N -->` 보고를 Issue 댓글로 옮김(PR 본문이 바뀌면 같은 댓글을 갱신)
 - 작업 상태에 따라 라벨 전환(PASS→`cursor-review`, FAIL→`cursor-failed`, BLOCKED→`cursor-blocked`), 진행 라벨 제거 후 대기열 다음 작업 시작
 - PR 병합 시 `cursor-done`, 미병합으로 닫히면 `cursor-review` 제거
