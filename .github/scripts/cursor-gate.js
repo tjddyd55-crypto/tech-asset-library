@@ -302,6 +302,95 @@ async function dequeue({ github, ctx, cfg, runUrl, runId, core, webhook }) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// PR → Issue 상태 동기화
+// Cursor GitHub 앱 토큰은 Issue 쓰기 권한(issues: write)이 없어 Issue 댓글·라벨을 못 바꾼다.
+// 그래서 Cursor 가 PR 본문에 남긴 완료 보고(<!-- cursor-report issue=N -->)를
+// 이 워크플로가 Issue 댓글로 옮기고 라벨을 바꾼다. PR 코드는 체크아웃하지 않는다.
+const STATUS_LABEL = { PASS: 'cursor-review', FAIL: 'cursor-failed', BLOCKED: 'cursor-blocked' };
+
+function issueFromPr(pr) {
+  const body = pr.body || '';
+  let m = body.match(/<!--\s*cursor-report\s+issue=(\d+)\s*-->/);
+  if (m) return Number(m[1]);
+  m = body.match(/\b(?:Refs|Closes|Fixes|Resolves)\s+#(\d+)/i);
+  if (m) return Number(m[1]);
+  m = (pr.head && pr.head.ref || '').match(/^cursor\/issue-(\d+)(?:-|$)/);
+  return m ? Number(m[1]) : null;
+}
+
+function reportFromPr(body) {
+  if (!body) return null;
+  const i = body.search(/<!--\s*cursor-report\s+issue=\d+\s*-->/);
+  if (i === -1) return null;
+  let r = body.slice(i);
+  const footer = r.search(/\n\s*<div><a href="https:\/\/cursor\.com\/agents\//);
+  if (footer !== -1) r = r.slice(0, footer);
+  r = r.replace(/<!--\s*cursor-report\s+issue=\d+\s*-->\s*/, '').trim();
+  const st = r.match(/작업 상태:\s*\**\s*(PASS|FAIL|BLOCKED)/i) || r.match(/Cursor 작업 결과:\s*\**\s*(PASS|FAIL|BLOCKED)/i);
+  return { text: r.slice(0, 60000), status: st ? st[1].toUpperCase() : null };
+}
+
+async function upsertSyncComment(github, ctx, issueNumber, prNumber, body) {
+  const marker = `<!-- ${MARK}:pr-sync pr=${prNumber} -->`;
+  const comments = await github.paginate(github.rest.issues.listComments, { ...ctx, issue_number: issueNumber, per_page: 100 });
+  const prev = comments.find((c) => c.body && c.body.startsWith(marker));
+  const full = `${marker}\n${body}`;
+  if (prev) {
+    if (prev.body === full) return 'unchanged';
+    await github.rest.issues.updateComment({ ...ctx, comment_id: prev.id, body: full });
+    return 'updated';
+  }
+  await github.rest.issues.createComment({ ...ctx, issue_number: issueNumber, body: full });
+  return 'created';
+}
+
+async function syncPr({ github, ctx, cfg, pr, action, runUrl, runId, core, webhook }) {
+  const author = pr.user && pr.user.login;
+  const allowedAuthors = cfg.pr_authors || ['cursor[bot]'];
+  if (!allowedAuthors.some((a) => ciEq(a, author))) return core.info(`skip PR #${pr.number}: author ${author}`);
+  if (!(pr.head && /^cursor\//.test(pr.head.ref))) return core.info(`skip PR #${pr.number}: head ${pr.head && pr.head.ref}`);
+  const number = issueFromPr(pr);
+  if (!number) return core.info(`skip PR #${pr.number}: no issue ref`);
+  const { data: issue } = await github.rest.issues.get({ ...ctx, issue_number: number });
+  if (issue.pull_request) return core.info('linked number is a PR');
+  const labels = labelNamesOf(issue);
+  const footer = `\n\n<sub>PR [#${pr.number}](${pr.html_url}) → Issue 동기화: [${runId}](${runUrl})</sub>`;
+
+  if (action === 'closed') {
+    if (pr.merged) {
+      await removeLabel(github, ctx, number, 'cursor-review', labels);
+      await addLabels(github, ctx, number, ['cursor-done']);
+      await comment(github, ctx, number, `<!-- ${MARK}:pr-merged pr=${pr.number} -->\n**[병합 완료]** PR #${pr.number} 이 \`${pr.base.ref}\` 에 병합되었습니다 (커밋 \`${(pr.merge_commit_sha || '').slice(0, 7)}\`). 운영 배포 여부는 별도로 확인합니다.${footer}`);
+      return 'merged';
+    }
+    await removeLabel(github, ctx, number, 'cursor-review', labels);
+    await comment(github, ctx, number, `<!-- ${MARK}:pr-closed pr=${pr.number} -->\n**[PR 닫힘 · 미병합]** PR #${pr.number} 이 병합되지 않고 닫혔습니다.${footer}`);
+    return 'closed';
+  }
+
+  const rep = reportFromPr(pr.body);
+  let status = rep && rep.status;
+  let text;
+  if (rep) {
+    text = `**[Cursor 완료 보고 · PR #${pr.number} 에서 옮김]**\n\n${rep.text}${footer}`;
+  } else {
+    status = 'PASS';
+    text = `**[PR 생성됨 · 완료 보고 없음]** Cursor 가 PR #${pr.number} 을 만들었지만 PR 본문에 \`<!-- cursor-report issue=${number} -->\` 보고가 없습니다. 테스트 결과는 미확인입니다.${footer}`;
+  }
+  const res = await upsertSyncComment(github, ctx, number, pr.number, text);
+  const target = STATUS_LABEL[status] || 'cursor-review';
+  const wasActive = labels.some((l) => cfg.active_labels.includes(l));
+  for (const l of [...cfg.active_labels, ...Object.values(STATUS_LABEL)]) {
+    if (l !== target) await removeLabel(github, ctx, number, l, labels);
+  }
+  if (!labels.includes(target)) await addLabels(github, ctx, number, [target]);
+  core.info(`sync PR #${pr.number} → issue #${number}: ${status} (${res})`);
+  // GITHUB_TOKEN 으로 뗀 라벨은 워크플로를 다시 부르지 않으므로 대기열은 여기서 직접 진행한다.
+  if (wasActive) await dequeue({ github, ctx, cfg, runUrl, runId, core, webhook });
+  return status;
+}
+
 async function main({ github, context, core, root, fetchImpl }) {
   const cfg = loadConfig(root);
   const webhook = {
@@ -316,7 +405,15 @@ async function main({ github, context, core, root, fetchImpl }) {
   const action = p.action;
 
   if (context.eventName === 'workflow_dispatch') {
+    const prNum = Number((p.inputs && p.inputs.pr_number) || 0);
+    if (prNum) {
+      const { data: pr } = await github.rest.pulls.get({ ...ctx, pull_number: prNum });
+      return syncPr({ github, ctx, cfg, pr, action: pr.state === 'closed' ? 'closed' : 'opened', runUrl, runId, core, webhook });
+    }
     return dequeue({ github, ctx, cfg, runUrl, runId, core, webhook });
+  }
+  if (context.eventName === 'pull_request_target' || context.eventName === 'pull_request') {
+    return syncPr({ github, ctx, cfg, pr: p.pull_request, action, runUrl, runId, core, webhook });
   }
   if (context.eventName !== 'issues') return core.info(`skip event ${context.eventName}`);
 
@@ -336,4 +433,4 @@ async function main({ github, context, core, root, fetchImpl }) {
 }
 
 module.exports = main;
-module.exports._internal = { parseSections, isEmpty, riskOf, prerequisiteNumbers, evaluate, dequeue, notifyCursor };
+module.exports._internal = { parseSections, isEmpty, riskOf, prerequisiteNumbers, evaluate, dequeue, notifyCursor, syncPr, reportFromPr, issueFromPr };

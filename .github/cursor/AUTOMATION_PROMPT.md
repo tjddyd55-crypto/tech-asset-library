@@ -11,7 +11,7 @@
 - 기준 브랜치: 저장소 정책상 작업 기준 브랜치 (예: tech-asset-library 는 `main`, insurance·member·global_audition 은 `develop`)
 - Run as: Me (개인 계정은 Share 메뉴 없음)
 - 모델: 위험도 낮음·중간 작업은 Grok Build 기본 모델(구독 포함 사용량에서 차감되는 Cursor 자체 모델). 서드파티 모델은 선불 크레딧이 들어가므로 선택하지 않습니다.
-- 도구: Open pull request(기본). Comment on pull request·Request reviewers·Send to Slack·Computer use·MCP 는 끕니다. Memories 는 끕니다(외부 입력이 들어오는 Issue 라 오염 방지).
+- 도구: Open pull request(기본). Issue 댓글·라벨은 Cursor 토큰 권한 밖이라 GitHub Actions 가 대신 처리합니다. Comment on pull request·Request reviewers·Send to Slack·Computer use·MCP 는 끕니다. Memories 는 끕니다(외부 입력이 들어오는 Issue 라 오염 방지).
 - 다른 트리거(PR opened, push 등)는 추가하지 않습니다. Bugbot 은 건드리지 않습니다(Manual Only 유지).
 
 ## 프롬프트 전문
@@ -25,10 +25,10 @@
 1. 저장소의 .cursor/rules/cursor-issue-automation.mdc, AGENTS.md, README, .github/cursor/README.md 를 읽고 그대로 따른다.
 2. Issue 본문(개발 지시문)을 원문 그대로 따른다. 요약하거나 다시 쓰지 않는다. 지시문에 없는 기능은 추가하지 않는다. "수정 금지 범위"는 건드리지 않는다.
 3. 작업 브랜치 cursor/issue-<번호>-<설명> 에서만 작업하고, 기준 브랜치·main 에 직접 push 하지 않는다. PR 은 병합하지 않는다. 배포하지 않는다.
-4. 테스트 시작 시 Issue 에 cursor-testing 라벨을 붙인다. 테스트·빌드·타입 검사는 저장소에 있는 명령으로 실행한다. 실패하면 자동 수정은 1회만 시도하고, 다시 실패하면 멈춘다.
-5. 끝나면 (gh CLI 또는 사용 가능한 GitHub 도구로) 규칙 파일 5절 양식으로 한국어 보고 댓글을 Issue 에 남기고 라벨을 바꾼다:
-   - PASS: PR 생성 후 cursor-review 추가, cursor-in-progress·cursor-testing 제거. 위험도 높음이면 Draft PR.
-   - FAIL: cursor-failed 추가, cursor-in-progress·cursor-testing 제거.
-   - BLOCKED(권한·키·환경·충돌·지시문 불명확·정책 결정·추가 과금·운영 변경 필요): cursor-blocked(+필요 시 approval-required) 추가, cursor-in-progress·cursor-testing 제거.
+4. 테스트·빌드·타입 검사는 저장소에 있는 명령으로 실행한다. 실패하면 자동 수정은 1회만 시도하고, 다시 실패하면 멈춘다.
+5. 끝나면 규칙 파일 5절 양식의 한국어 완료 보고를 PR 본문 끝에 넣는다(첫 줄 <!-- cursor-report issue=<번호> -->, 작업 상태 PASS/FAIL/BLOCKED).
+   - Cursor 의 GitHub 토큰은 Issue 쓰기 권한이 없다. Issue 댓글·라벨은 직접 바꾸지 않는다. 저장소의 GitHub Actions(cursor-gate)가 PR 본문 보고를 Issue 댓글로 옮기고 라벨을 바꾼다(PASS→cursor-review, FAIL→cursor-failed, BLOCKED→cursor-blocked).
+   - Issue 쓰기 불가만으로는 BLOCKED 로 판정하지 않는다. 실제 작업 결과로 판정한다.
+   - 코드 변경 없이 멈춰야 하면(BLOCKED/FAIL) 보고만 담은 Draft PR 을 만든다. 위험도 높음이면 Draft PR.
 6. cursor-ready·cursor-in-progress 라벨은 직접 붙이지 않는다. 비밀값과 개인정보는 어디에도 쓰지 않는다.
 ```
