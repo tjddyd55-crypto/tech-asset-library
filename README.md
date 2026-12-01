@@ -87,3 +87,4 @@
 - `true-escrow`: 블록체인 기반 에스크로/증명 서비스
 - `arkluk-erp`: B2B 거래 ERP
 - `screengolf`: 스크린골프 데이터 수집/분석
+- `member`: JCI KOREA 전자 회원수첩·모임관리
