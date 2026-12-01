@@ -40,7 +40,8 @@ async function run(name, { issues, payload, expect, status = 200, env = true, ap
   process.env.CURSOR_WEBHOOK_URL = env ? 'https://example.invalid/webhook/test' : '';
   process.env.CURSOR_WEBHOOK_TOKEN = env ? 'test-token' : '';
   const fetchImpl = async (url, init) => { st.calls.push({ url, init, body: JSON.parse(init.body) }); return { status, json: async () => (status === 200 ? { backgroundComposerId: 'bc-test' } : { error: 'denied' }) }; };
-  const context = { eventName, payload, repo: { owner: 'tjddyd55-crypto', repo: 'tech-asset-library' }, runId: 4242, serverUrl: 'https://github.com' };
+  const [owner, repoName] = cfg.allowed_repos[0].split('/');
+  const context = { eventName, payload, repo: { owner, repo: repoName }, runId: 4242, serverUrl: 'https://github.com' };
   let r;
   try {
     r = await gate({ github: mockGithub(st), context, core: { info() {}, setOutput() {} }, root, fetchImpl });
