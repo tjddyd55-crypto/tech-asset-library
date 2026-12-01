@@ -13,9 +13,10 @@ flowchart LR
   GATE -->|통과: cursor-in-progress 추가 후 웹훅 POST| CA[Cursor Automation<br/>Webhook Triggered]
   GATE -->|웹훅 실패| F[cursor-failed + 사유 댓글]
   CA --> BR[cursor/issue-N 브랜치<br/>개발·테스트·빌드]
-  BR --> PR[PR 생성 · 병합 안 함]
-  PR --> REP[Issue 결과 보고<br/>cursor-review / cursor-failed / cursor-blocked]
-  REP -->|cursor-in-progress 제거| GATE
+  BR --> PR[PR 생성 · 본문에 완료 보고 · 병합 안 함]
+  PR -->|pull_request_target| SYNC[cursor-gate: PR 보고를 Issue 로 옮김]
+  SYNC --> REP[Issue 결과 댓글 + 라벨<br/>cursor-review / cursor-failed / cursor-blocked]
+  SYNC -->|대기열 다음 작업| GATE
   REP --> GPT
 ```
 
@@ -52,6 +53,17 @@ flowchart LR
 - 웹훅 본문(JSON): `context`(에이전트에게 전달되는 문자열: 저장소·Issue·run_id·위험도 + 지시문 원문), `repo`, `issue_number`, `issue_url`, `issue_title`, `run_id`, `execution_id`, `gate_run_url`, `risk`, `instructions`(지시문 원문)
 - 헤더: `Authorization: Bearer <시크릿>`, `Idempotency-Key: <execution_id>`
 - 응답 2xx: "Cursor 호출 완료" 댓글(에이전트 ID 포함). 실패(2xx 아님·미설정·네트워크 오류): `cursor-in-progress` 제거, `cursor-failed` 추가, 사유 댓글. 토큰은 댓글·로그에 쓰지 않습니다.
+
+## PR → Issue 동기화
+
+Cursor GitHub 앱 토큰은 Issue 쓰기 권한이 없어(HTTP 403) Issue 댓글·라벨을 못 바꿉니다. 그래서 Cursor 는 완료 보고를 PR 본문에 넣고,
+`cursor-gate.yml` 이 `pull_request_target`(base 브랜치 코드만 실행, PR 코드 체크아웃 안 함)으로 다음을 합니다.
+
+- 작성자가 `pr_authors`(기본 `cursor[bot]`)이고 브랜치가 `cursor/` 로 시작하는 PR 만 처리
+- `<!-- cursor-report issue=N -->` 보고를 Issue 댓글로 옮김(PR 본문이 바뀌면 같은 댓글을 갱신)
+- 작업 상태에 따라 라벨 전환(PASS→`cursor-review`, FAIL→`cursor-failed`, BLOCKED→`cursor-blocked`), 진행 라벨 제거 후 대기열 다음 작업 시작
+- PR 병합 시 `cursor-done`, 미병합으로 닫히면 `cursor-review` 제거
+- 수동 재동기화: Actions → cursor-gate → Run workflow → `pr_number`
 
 ## 필요한 설정 (저장소별)
 

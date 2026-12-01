@@ -3,6 +3,7 @@
   "allowed_repos": ["tjddyd55-crypto/tech-asset-library"],
   "allowed_actors": ["tjddyd55-crypto"],
   "approvers": ["tjddyd55-crypto"],
+  "pr_authors": ["cursor[bot]", "tjddyd55-crypto"],
   "approve_command": "/cursor-approve",
   "max_concurrent": 1,
   "trigger_label": "cursor-ready",

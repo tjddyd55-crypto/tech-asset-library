@@ -18,23 +18,25 @@ function mockGithub(st) {
       issues: {
         addLabels: async ({ issue_number, labels }) => labels.forEach((l) => find(issue_number).labels.push({ name: l })),
         removeLabel: async ({ issue_number, name }) => { const i = find(issue_number); i.labels = i.labels.filter((l) => l.name !== name); },
-        createComment: async ({ issue_number, body: b }) => st.comments.push([issue_number, b]),
+        createComment: async ({ issue_number, body: b }) => { st.comments.push([issue_number, b]); st.allComments.push({ id: st.allComments.length + 1, issue_number, body: b }); },
         get: async ({ issue_number }) => { const i = find(issue_number); if (!i) { const e = new Error('nf'); e.status = 404; throw e; } return { data: i }; },
+        updateComment: async ({ comment_id, body: b }) => { const c = st.allComments.find((x) => x.id === comment_id); c.body = b; st.updated.push(comment_id); },
         listForRepo: 'listForRepo', listComments: 'listComments', listEvents: 'listEvents',
       },
       pulls: { get: async ({ pull_number }) => ({ data: find(pull_number) }) },
     },
     paginate: async (fn, a) => {
       if (fn === 'listForRepo') return st.issues.filter((i) => i.state === 'open' && i.labels.some((l) => l.name === a.labels));
-      if (fn === 'listComments') return (st.approvals[a.issue_number] || []);
+      if (fn === 'listComments') return [...(st.approvals[a.issue_number] || []), ...st.allComments.filter((c) => c.issue_number === a.issue_number)];
       if (fn === 'listEvents') return [{ event: 'labeled', label: { name: 'cursor-ready' }, actor: user }];
     },
   };
 }
 
 let failed = 0;
-async function run(name, { issues, payload, expect, status = 200, env = true, approvals = {}, eventName = 'issues', check }) {
-  const st = { issues, comments: [], approvals, calls: [] };
+async function run(name, { issues, payload, expect, status = 200, env = true, approvals = {}, eventName = 'issues', check, st: given }) {
+  const st = given || { issues, comments: [], approvals, calls: [], allComments: [], updated: [] };
+  st.calls = [];
   process.env.CURSOR_WEBHOOK_URL = env ? 'https://example.invalid/webhook/test' : '';
   process.env.CURSOR_WEBHOOK_TOKEN = env ? 'test-token' : '';
   const fetchImpl = async (url, init) => { st.calls.push({ url, init, body: JSON.parse(init.body) }); return { status, json: async () => (status === 200 ? { backgroundComposerId: 'bc-test' } : { error: 'denied' }) }; };
@@ -103,6 +105,32 @@ const names = (i) => i.labels.map((l) => l.name);
   await run('웹훅 미설정 → cursor-failed', { issues: [i], payload: labeled(i), env: false, expect: 'webhook_failed', check: (st) => assert.strictEqual(st.calls.length, 0) });
   i = mk(15, body(), ['cursor-ready'], { performed_via_github_app: { slug: 'chatgpt-codex-connector' } });
   await run('GPT 경유(사용자 계정) 라벨 → 통과', { issues: [i], payload: labeled(i), expect: 'started' });
+  // PR → Issue 동기화
+  const realBody = require('fs').existsSync('/tmp/pr9body.md') ? require('fs').readFileSync('/tmp/pr9body.md', 'utf8') : null;
+  const prOf = (n, b, extra = {}) => ({ number: n, html_url: `https://github.com/x/y/pull/${n}`, user: { login: 'cursor[bot]', type: 'Bot' }, head: { ref: 'cursor/issue-40-x' }, base: { ref: 'main' }, body: b, ...extra });
+  const rep = (status) => `Refs #40\n\n<!-- cursor-report issue=40 -->\n## Cursor 작업 결과: ${status}\n\n- 작업 상태: ${status}\n- 병합 여부: 미병합`;
+  let iss = mk(40, body(), ['cursor-in-progress', 'risk-low']);
+  const queued = mk(41, body(), ['cursor-ready']);
+  const shared = { issues: [iss, queued], comments: [], approvals: {}, calls: [], allComments: [], updated: [] };
+  await run('PR 보고 PASS → cursor-review, 대기열 다음 작업 웹훅', { st: shared, eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(90, rep('PASS')) }, expect: 'PASS', check: (st) => {
+    assert.deepStrictEqual(names(iss).sort(), ['cursor-review', 'risk-low']);
+    assert.ok(st.comments.some(([n, b]) => n === 40 && b.includes('Cursor 완료 보고')));
+    assert.strictEqual(st.calls.length, 1); assert.strictEqual(st.calls[0].body.issue_number, 41);
+  } });
+  await run('PR 본문 수정(FAIL) → 같은 댓글 갱신, cursor-failed', { st: shared, eventName: 'pull_request_target', payload: { action: 'edited', pull_request: prOf(90, rep('FAIL')) }, expect: 'FAIL', check: (st) => {
+    assert.ok(names(iss).includes('cursor-failed') && !names(iss).includes('cursor-review'));
+    assert.strictEqual(st.updated.length, 1); assert.strictEqual(st.calls.length, 0);
+  } });
+  await run('다른 작성자 PR 무시', { st: shared, eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(91, rep('PASS'), { user: { login: 'stranger', type: 'User' } }) }, expect: undefined, check: (st) => assert.ok(names(iss).includes('cursor-failed')) });
+  iss.labels = [{ name: 'cursor-review' }];
+  await run('PR 병합 → cursor-done', { st: shared, eventName: 'pull_request_target', payload: { action: 'closed', pull_request: prOf(90, rep('PASS'), { merged: true, merge_commit_sha: 'abcdef123' }) }, expect: 'merged', check: () => assert.ok(names(iss).includes('cursor-done') && !names(iss).includes('cursor-review')) });
+  if (realBody) {
+    const i2 = mk(2, body(), ['cursor-in-progress', 'risk-low']);
+    await run('실제 PR #9 본문 파싱', { issues: [i2], eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(9, realBody, { head: { ref: 'cursor/issue-2-readme-member' } }) }, expect: 'BLOCKED', check: (st) => {
+      const c = st.comments.find(([n]) => n === 2)[1];
+      assert.ok(c.includes('작업 상태: BLOCKED') && !c.includes('<div><a href'));
+    } });
+  }
   console.log(failed ? `\n실패 ${failed}건` : '\n모두 통과');
   process.exit(failed ? 1 : 0);
 })();
