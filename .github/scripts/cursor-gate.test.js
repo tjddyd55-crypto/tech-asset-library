@@ -124,6 +124,8 @@ const names = (i) => i.labels.map((l) => l.name);
   await run('다른 작성자 PR 무시', { st: shared, eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(91, rep('PASS'), { user: { login: 'stranger', type: 'User' } }) }, expect: undefined, check: (st) => assert.ok(names(iss).includes('cursor-failed')) });
   iss.labels = [{ name: 'cursor-review' }];
   await run('PR 병합 → cursor-done', { st: shared, eventName: 'pull_request_target', payload: { action: 'closed', pull_request: prOf(90, rep('PASS'), { merged: true, merge_commit_sha: 'abcdef123' }) }, expect: 'merged', check: () => assert.ok(names(iss).includes('cursor-done') && !names(iss).includes('cursor-review')) });
+  const other = mk(42, body(), ['bug']);
+  await run('보고·cursor/issue-N 브랜치 없는 기존 Cursor PR 무시', { issues: [other], eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(92, 'Closes #42 수동 작업', { head: { ref: 'cursor/some-manual-work-1dda' } }) }, expect: undefined, check: (st) => { assert.deepStrictEqual(names(other), ['bug']); assert.strictEqual(st.comments.length, 0); } });
   if (realBody) {
     const i2 = mk(2, body(), ['cursor-in-progress', 'risk-low']);
     await run('실제 PR #9 본문 파싱', { issues: [i2], eventName: 'pull_request_target', payload: { action: 'opened', pull_request: prOf(9, realBody, { head: { ref: 'cursor/issue-2-readme-member' } }) }, expect: 'BLOCKED', check: (st) => {
